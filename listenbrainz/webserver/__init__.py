@@ -2,6 +2,7 @@ import logging
 import os
 import pprint
 import sys
+from math import ceil
 from contextlib import nullcontext
 from time import sleep
 
@@ -28,6 +29,22 @@ deploy_env = os.environ.get('DEPLOY_ENV', '')
 CONSUL_CONFIG_FILE_RETRY_COUNT = 10
 API_LISTENED_AT_ALLOWED_SKEW = 60 * 60  # allow a skew of 1 hour in listened_at submissions
 RATELIMIT_PER_TOKEN = 100000  # a very high limit so that troi can make virtually unlimited requests
+
+
+def _add_retry_after_header(response):
+    """Add a standards-based retry delay to app-generated 429 responses."""
+    if response.status_code != 429 or "Retry-After" in response.headers:
+        return response
+
+    reset_in = response.headers.get("X-RateLimit-Reset-In")
+    if reset_in is not None:
+        try:
+            retry_after = max(0, ceil(float(reset_in)))
+        except (TypeError, ValueError, OverflowError):
+            retry_after = None
+        if retry_after is not None:
+            response.headers["Retry-After"] = str(retry_after)
+    return response
 
 
 def _get_db_conn():
@@ -269,7 +286,8 @@ def create_app(
 
     @app.after_request
     def after_request_callbacks(response):
-        return inject_x_rate_headers(response)
+        response = inject_x_rate_headers(response)
+        return _add_retry_after_header(response)
 
     @app.after_request
     def add_cache_header(response):
